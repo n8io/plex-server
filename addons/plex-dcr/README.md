@@ -7,14 +7,15 @@ A title drops out on the next run once someone plays it or adds it to a watchlis
 
 **It never deletes anything itself.** Each Monday it pushes a Pushbullet summary.
 With `AUTO_APPROVE=1` (Nate, 2026-11-16: "I don't think I need to approve each and every deletion")
-every title that has sat in Leaving soon for `GRACE_DAYS` is added to the Plex collection
-**Approved for Deletion** in its library. It only adds titles there and never removes any, so titles
+every title that has sat in Leaving soon for `GRACE_DAYS` (5; Nate, 2026-11-29: no more than 5 days) is added to the Plex collection
+**Approved for Deletion** in its library. A daily `--approve-only` pass (09:45 UTC, just before the 10:00 UTC delete)
+does this from the last weekly `report.json`, so a title is deleted on day 5 rather than at the next Monday run. It only adds titles there and never removes any, so titles
 Nate adds by hand stay put. The n8n workflow "Plex | Delete Approved Media" then deletes up to 25 titles
 (and at most 3 TB) per daily run, taking only titles that are in both collections. A title someone watches
 drops out of Leaving soon and so can't be deleted. See n8io/nzb `docs/media-delete.md`.
 With `AUTO_APPROVE=0`, ready titles are only listed in the push and Nate approves them by hand.
 
-Install / update: `./addons/plex-dcr.sh` (Mondays 14:00 UTC via `/etc/cron.d/plex-dcr`).
+Install / update: `./addons/plex-dcr.sh` (scoring Mondays 14:00 UTC, approve pass daily 09:45 UTC, via `/etc/cron.d/plex-dcr`).
 Config: `/etc/plex-dcr.env` (see `plex-dcr.env.example`). It starts with `DRY_RUN=1`.
 Log: `/var/log/plex-dcr.log`. Output: `/var/lib/plex-dcr/report.json` (every scored title).
 
