@@ -7,6 +7,8 @@ what may go and can save something by watching it or adding it to their watchlis
 It never deletes anything itself. With AUTO_APPROVE=1 (Nate, 2026-11-16) every title that has
 been in Leaving soon for GRACE_DAYS is added to the Plex collection "Approved for Deletion";
 the n8n "Plex | Delete Approved Media" workflow then deletes up to 25 of those per daily run.
+`--approve-only` (daily cron) skips scoring and only approves titles from the last weekly run's
+report that are still in Leaving soon and past GRACE_DAYS, so nothing waits for the next Monday.
 
 DCR (100) = audience 35 + time since last play 20 + unpopularity 25 + depth 10 + size 10
   audience: distinct Plex accounts that ever played it: 0=35 1=28 2=18 3=10 4-5=5 6+=0
@@ -308,7 +310,6 @@ def approve(ready):
     H = {'X-Plex-Token': tok, 'Accept': 'application/json'}
     def call(path, method='GET'):
         return http(PLEX + path, method, None, H)
-    mid = call('/identity')['MediaContainer']['machineIdentifier']
     secs = {d['title']: d for d in call('/library/sections')['MediaContainer'].get('Directory', [])}
     added = 0
     for name in sorted({i['section'] for i in ready}):
@@ -321,16 +322,13 @@ def approve(ready):
         if appr:
             have = {str(m['ratingKey']) for m in call(f"/library/collections/{appr['ratingKey']}/children")['MediaContainer'].get('Metadata', [])}
         keys = [str(i['id']) for i in ready if i['section'] == name and str(i['id']) not in have]
-        for n in range(0, len(keys), 50):
-            chunk = keys[n:n + 50]
-            uri = urllib.parse.quote(f"server://{mid}/com.plexapp.plugins.library/library/metadata/{','.join(chunk)}", safe='')
-            if appr:
-                call(f"/library/collections/{appr['ratingKey']}/items?uri={uri}", 'PUT')
-            else:
-                t = 2 if d['type'] == 'show' else 1
-                r = call(f"/library/collections?type={t}&title={urllib.parse.quote(APPROVED)}&smart=0&sectionId={d['key']}&uri={uri}", 'POST')
-                appr = r['MediaContainer']['Metadata'][0]
-            added += len(chunk)
+        # Tag each title with the collection (same as plexapi addCollection). PUT /library/collections/{id}/items
+        # returns 400 on PMS 1.43.6.11212; the tag edit is additive and creates the collection if missing.
+        t = 2 if d['type'] == 'show' else 1
+        for k in keys:
+            q = urllib.parse.urlencode({'type': t, 'id': k, 'collection[0].tag.tag': APPROVED, 'collection.locked': 1})
+            call(f"/library/sections/{d['key']}/all?{q}", 'PUT')
+            added += 1
     return added
 
 # ---------- main ----------
@@ -405,9 +403,25 @@ def main():
         push('Plex cleanup (DCR) failed', f'Plex Janitor sync failed: {jstat}. Check /var/log/plex-dcr.log on the Plex box.', 'https://plex-janitor.n8io.com')
         sys.exit(1)
 
+def approve_only():
+    """Daily pass: approve titles from the last weekly report that are past the grace period.
+    Uses report.json (written by the weekly run), so no scoring and no Plex DB copy."""
+    if not AUTO_APPROVE:
+        return
+    rf = os.path.join(STATE, 'report.json')
+    if not os.path.exists(rf):
+        log('approve-only: no report.json yet'); return
+    rows = json.load(open(rf))['rows']
+    ready = [dict(id=r['key'], section=r['s'], bytes=r['b']) for r in rows
+             if r.get('leaving') and r.get('since') and (NOW - dt.datetime.strptime(r['since'], '%Y-%m-%d')).days >= GRACE]
+    if DRY:
+        log(f"approve-only (dry run): {len(ready)} titles past the {GRACE}-day grace period"); return
+    n = approve(ready)
+    log(f"approve-only: {len(ready)} titles past the {GRACE}-day grace period, {n} newly approved")
+
 if __name__ == '__main__':
     try:
-        main()
+        approve_only() if '--approve-only' in sys.argv[1:] else main()
     except Exception as e:
         log(f'ERROR: {e}')
         if os.environ.get('DRY_RUN', '1').strip() == '0' or env('PUSH_IN_DRY_RUN') == '1':
