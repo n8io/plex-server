@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Weekly deletion-candidate rating (DCR) for Plex. NEVER deletes anything.
+"""Daily deletion-candidate rating (DCR) for Plex. NEVER deletes anything.
 
 Scores every movie/show 0-100 (higher = better to delete), then keeps two Plex Janitor
 (Maintainerr) "Leaving soon" collections in sync with the top titles, so users see
@@ -7,8 +7,11 @@ what may go and can save something by watching it or adding it to their watchlis
 It never deletes anything itself. With AUTO_APPROVE=1 (Nate, 2026-11-16) every title that has
 been in Leaving soon for GRACE_DAYS is added to the Plex collection "Approved for Deletion";
 the n8n "Plex | Delete Approved Media" workflow then deletes up to 25 of those per daily run.
-`--approve-only` (daily cron) skips scoring and only approves titles from the last weekly run's
-report that are still in Leaving soon and past GRACE_DAYS, so nothing waits for the next Monday.
+Scoring runs daily (Nate, 2026-12-05: fill Leaving soon daily, not weekly), so new candidates enter
+every day. state.json keeps each title's first-seen date for as long as it stays listed, so every title
+still gets its full GRACE_DAYS. The Pushbullet summary goes out on Mondays only (failures always).
+`--approve-only` (daily, just before the delete) skips scoring and only approves titles from the last
+run's report that are still in Leaving soon and past GRACE_DAYS.
 
 DCR (100) = audience 35 + time since last play 20 + unpopularity 25 + depth 10 + size 10
   audience: distinct Plex accounts that ever played it: 0=35 1=28 2=18 3=10 4-5=5 6+=0
@@ -396,7 +399,8 @@ def main():
             + ("Nothing is deleted until you approve it in the Plex project." if ready and not AUTO_APPROVE else ""))
     log(body.replace('\n', ' | '))
     if not DRY or env('PUSH_IN_DRY_RUN') == '1':
-        push(('[dry run] ' if DRY else '') + 'Plex cleanup (DCR) weekly', body, env('REPORT_URL') or 'https://app.plex.tv/desktop')
+        if NOW.weekday() == 0 or env('PUSH_DAILY') == '1':  # summary on Mondays only; scoring itself runs daily
+            push(('[dry run] ' if DRY else '') + 'Plex cleanup (DCR) weekly', body, env('REPORT_URL') or 'https://app.plex.tv/desktop')
     if jstat.startswith('FAILED'):
         if DRY and env('PUSH_IN_DRY_RUN') != '1':
             log(f'dry run: not pushing failure ({jstat})'); sys.exit(1)
@@ -404,8 +408,8 @@ def main():
         sys.exit(1)
 
 def approve_only():
-    """Daily pass: approve titles from the last weekly report that are past the grace period.
-    Uses report.json (written by the weekly run), so no scoring and no Plex DB copy."""
+    """Daily pass: approve titles from the last scoring run's report that are past the grace period.
+    Uses report.json (written by the daily scoring run), so no scoring and no Plex DB copy."""
     if not AUTO_APPROVE:
         return
     rf = os.path.join(STATE, 'report.json')
@@ -425,5 +429,5 @@ if __name__ == '__main__':
     except Exception as e:
         log(f'ERROR: {e}')
         if os.environ.get('DRY_RUN', '1').strip() == '0' or env('PUSH_IN_DRY_RUN') == '1':
-            push('Plex cleanup (DCR) failed', f'The weekly DCR job crashed: {e}. Check /var/log/plex-dcr.log on the Plex box.', 'https://app.plex.tv/desktop')
+            push('Plex cleanup (DCR) failed', f'The DCR job crashed: {e}. Check /var/log/plex-dcr.log on the Plex box.', 'https://app.plex.tv/desktop')
         raise
